@@ -1,0 +1,46 @@
+SnapNote   2026-12-14   Apple Swift 6.4.2   arm64
+1. swift test
+	 Executed 8 tests, with 0 failures (0 unexpected) in 0.123 (0.124) seconds
+2. swift build -c release
+Build complete! (11.32秒)
+3. swift test --filter NoteSafetyTests
+Test Case '-[SnapNoteCoreTests.NoteSafetyTests testBothVersionsSurviveWhenConflictSuffixIsTooLong]' failed (0.141 seconds).
+Test Case '-[SnapNoteCoreTests.NoteSafetyTests testFailedSaveCannotSilentlyDiscardEditsWhenSwitching]' failed (0.008 seconds).
+Test Case '-[SnapNoteCoreTests.NoteSafetyTests testFirstAttachmentDoesNotLoseNoteDuringDirectoryEvent]' failed (1.065 seconds).
+Test Case '-[SnapNoteCoreTests.NoteSafetyTests testNewTextSurvivesReloadBeforeFirstSave]' failed (0.005 seconds).
+Test Case '-[SnapNoteCoreTests.NoteSafetyTests testSwitchingDirectoriesRebindsSameFilename]' failed (0.014 seconds).
+	 Executed 5 tests, with 6 failures (0 unexpected) in 1.233 (1.234) seconds
+4. swift test -c release --skip-build --filter NoteSafetyTests
+Test Suite 'Selected tests' started at 2026-12-14 17:47:05.269.
+Test Suite 'SnapNoteCoreTests.xctest' started at 2026-12-14 17:47:05.270.
+Test Suite 'NoteSafetyTests' started at 2026-12-14 17:47:05.271.
+Test Case '-[SnapNoteCoreTests.NoteSafetyTests testBothVersionsSurviveWhenConflictSuffixIsTooLong]' started.
+Tests/SnapNoteCoreTests/NoteSafetyTests.swift:87: error: -[SnapNoteCoreTests.NoteSafetyTests testBothVersionsSurviveWhenConflictSuffixIsTooLong] : XCTAssertTrue failed - 副本未写入时必须保留本地编辑。实际提示为 检测到外部同时修改，你的本地版本已安全另存为「xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx (冲突副本).md」
+Test Case '-[SnapNoteCoreTests.NoteSafetyTests testBothVersionsSurviveWhenConflictSuffixIsTooLong]' failed (0.125 seconds).
+Test Case '-[SnapNoteCoreTests.NoteSafetyTests testFailedSaveCannotSilentlyDiscardEditsWhenSwitching]' started.
+Tests/SnapNoteCoreTests/NoteSafetyTests.swift:101: error: -[SnapNoteCoreTests.NoteSafetyTests testFailedSaveCannotSilentlyDiscardEditsWhenSwitching] : XCTAssertTrue failed - 写入失败时应中止切换并保留可重试的修改
+Test Case '-[SnapNoteCoreTests.NoteSafetyTests testFailedSaveCannotSilentlyDiscardEditsWhenSwitching]' failed (0.008 seconds).
+Test Case '-[SnapNoteCoreTests.NoteSafetyTests testFirstAttachmentDoesNotLoseNoteDuringDirectoryEvent]' started.
+Tests/SnapNoteCoreTests/NoteSafetyTests.swift:59: error: -[SnapNoteCoreTests.NoteSafetyTests testFirstAttachmentDoesNotLoseNoteDuringDirectoryEvent] : XCTAssertEqual failed: ("nil") is not equal to ("Optional("首张截图\n![](attachments/20261214-174705-6419de.png)\n")") - 创建首个附件目录后应保留 Markdown 和图片链接
+Test Case '-[SnapNoteCoreTests.NoteSafetyTests testFirstAttachmentDoesNotLoseNoteDuringDirectoryEvent]' failed (1.075 seconds).
+Test Case '-[SnapNoteCoreTests.NoteSafetyTests testNewTextSurvivesReloadBeforeFirstSave]' started.
+Tests/SnapNoteCoreTests/NoteSafetyTests.swift:47: error: -[SnapNoteCoreTests.NoteSafetyTests testNewTextSurvivesReloadBeforeFirstSave] : XCTAssertEqual failed: ("nil") is not equal to ("Optional("刚输入的正文")") - 重载后首次保存必须保留原文
+Test Case '-[SnapNoteCoreTests.NoteSafetyTests testNewTextSurvivesReloadBeforeFirstSave]' failed (0.004 seconds).
+Test Case '-[SnapNoteCoreTests.NoteSafetyTests testSwitchingDirectoriesRebindsSameFilename]' started.
+Tests/SnapNoteCoreTests/NoteSafetyTests.swift:72: error: -[SnapNoteCoreTests.NoteSafetyTests testSwitchingDirectoriesRebindsSameFilename] : XCTAssertEqual failed: ("Optional("B 修改后")") is not equal to ("Optional("A 原文")") - 保存 B 不应修改 A
+Tests/SnapNoteCoreTests/NoteSafetyTests.swift:73: error: -[SnapNoteCoreTests.NoteSafetyTests testSwitchingDirectoriesRebindsSameFilename] : XCTAssertEqual failed: ("Optional("B 原文")") is not equal to ("Optional("B 修改后")") - 修改应落到 B 中
+Test Case '-[SnapNoteCoreTests.NoteSafetyTests testSwitchingDirectoriesRebindsSameFilename]' failed (0.015 seconds).
+Test Suite 'NoteSafetyTests' failed at 2026-12-14 17:47:06.498.
+	 Executed 5 tests, with 6 failures (0 unexpected) in 1.227 (1.228) seconds
+Test Suite 'SnapNoteCoreTests.xctest' failed at 2026-12-14 17:47:06.498.
+	 Executed 5 tests, with 6 failures (0 unexpected) in 1.227 (1.228) seconds
+Test Suite 'Selected tests' failed at 2026-12-14 17:47:06.498.
+	 Executed 5 tests, with 6 failures (0 unexpected) in 1.227 (1.229) seconds
+Note: Some test targets reported failures:
+  - SnapNoteCoreTests (XCTest)
+5. swift test -c release --filter LoadProbeTests
+PROBE 100 notes x 1 KiB, show-ms [111.122417, 109.695042, 109.537916, 105.002166, 109.371709], single-query-ms [3.759, 2.36375, 2.272667, 2.350208, 2.315208], medians 109.537916, 2.350208
+PROBE 500 notes x 1 KiB, show-ms [565.562, 577.102208, 583.130125, 541.950042, 551.559125], single-query-ms [11.576333, 11.547667, 11.497459, 11.473292, 11.771166], medians 565.562, 11.547667
+PROBE 1000 notes x 1 KiB, show-ms [1092.284792, 1149.457, 1135.559292, 1123.484583, 1106.446125], single-query-ms [23.710666, 23.469, 23.334917, 24.033666, 24.500625], medians 1123.484583, 23.710666
+6. swift test -c release --skip-build --filter NoteStoreTests
+	 Executed 8 tests, with 0 failures (0 unexpected) in 0.059 (0.060) seconds
