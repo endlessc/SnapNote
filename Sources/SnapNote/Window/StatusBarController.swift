@@ -5,9 +5,13 @@ import SnapNoteCore
 final class StatusBarController: NSObject {
     private let statusItem: NSStatusItem
     private let settings: AppSettings
+    private let journal: JournalSession
     private let onToggle: () -> Void
     private let onNewNote: () -> Void
     private let onOpenJournal: () -> Void
+    private let onRevealFocused: () -> Void
+    private let onToggleFocusedDone: () -> Void
+    private let onClearFocus: () -> Void
     private let onOpenObsidian: () -> Void
     private let onRevealFinder: () -> Void
     private let onOpenSettings: () -> Void
@@ -15,18 +19,26 @@ final class StatusBarController: NSObject {
 
     init(
         settings: AppSettings,
+        journal: JournalSession,
         onToggle: @escaping () -> Void,
         onNewNote: @escaping () -> Void,
         onOpenJournal: @escaping () -> Void,
+        onRevealFocused: @escaping () -> Void,
+        onToggleFocusedDone: @escaping () -> Void,
+        onClearFocus: @escaping () -> Void,
         onOpenObsidian: @escaping () -> Void,
         onRevealFinder: @escaping () -> Void,
         onOpenSettings: @escaping () -> Void,
         onQuit: @escaping () -> Void
     ) {
         self.settings = settings
+        self.journal = journal
         self.onToggle = onToggle
         self.onNewNote = onNewNote
         self.onOpenJournal = onOpenJournal
+        self.onRevealFocused = onRevealFocused
+        self.onToggleFocusedDone = onToggleFocusedDone
+        self.onClearFocus = onClearFocus
         self.onOpenObsidian = onOpenObsidian
         self.onRevealFinder = onRevealFinder
         self.onOpenSettings = onOpenSettings
@@ -41,7 +53,7 @@ final class StatusBarController: NSObject {
                 .withSymbolConfiguration(config)
             img?.isTemplate = true
             button.image = img
-            button.toolTip = "SnapNote — 左键呼出/隐藏，右键打开菜单"
+            button.toolTip = "SnapNote — 左键呼出/隐藏便签，右键打开菜单"
             button.target = self
             button.action = #selector(handleStatusButtonClick(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -62,6 +74,40 @@ final class StatusBarController: NSObject {
 
     private func showContextMenu(from button: NSStatusBarButton) {
         let menu = NSMenu()
+
+        // Show live parallel focus capsule status at top when active
+        if let active = journal.activeFocusedItem {
+            let count = journal.focusedItems.count
+            let countLabel = count > 1 ? " (\(count)/\(JournalSession.maxFocusedItems))" : ""
+            let rawTitle = active.focusingStep ? (active.entry.step ?? active.entry.text) : active.entry.text
+            let titleText = rawTitle.count > 18 ? String(rawTitle.prefix(18)) + "…" : rawTitle
+
+            let headerItem = NSMenuItem(title: "专注中\(countLabel)：\(titleText)", action: nil, keyEquivalent: "")
+            headerItem.isEnabled = false
+            menu.addItem(headerItem)
+
+            let toggleDone = NSMenuItem(
+                title: active.isCompleted ? "恢复当前专注任务" : "完成当前专注任务",
+                action: #selector(menuToggleFocusedDone),
+                keyEquivalent: ""
+            )
+            toggleDone.target = self
+            menu.addItem(toggleDone)
+
+            let revealFocus = NSMenuItem(title: "在日记中查看专注任务", action: #selector(menuRevealFocused), keyEquivalent: "")
+            revealFocus.target = self
+            menu.addItem(revealFocus)
+
+            let clearFocus = NSMenuItem(
+                title: count > 1 ? "收起全部专注胶囊 (\(count))" : "收起专注胶囊",
+                action: #selector(menuClearFocus),
+                keyEquivalent: ""
+            )
+            clearFocus.target = self
+            menu.addItem(clearFocus)
+
+            menu.addItem(.separator())
+        }
 
         let toggleItem = NSMenuItem(
             title: "显示 / 隐藏便签 (\(settings.hotkey.displayString))",
@@ -106,6 +152,9 @@ final class StatusBarController: NSObject {
     @objc private func menuToggle() { onToggle() }
     @objc private func menuNewNote() { onNewNote() }
     @objc private func menuJournal() { onOpenJournal() }
+    @objc private func menuRevealFocused() { onRevealFocused() }
+    @objc private func menuToggleFocusedDone() { onToggleFocusedDone() }
+    @objc private func menuClearFocus() { onClearFocus() }
     @objc private func menuOpenObsidian() { onOpenObsidian() }
     @objc private func menuRevealFinder() { onRevealFinder() }
     @objc private func menuOpenSettings() { onOpenSettings() }

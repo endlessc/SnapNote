@@ -4,7 +4,7 @@ import Foundation
 public enum FocusPlacement {
     public static let size = CGSize(width: 366, height: 86)
 
-    public static func frame(center: CGPoint, visible: CGRect, snap: Bool = true) -> CGRect {
+    public static func frame(center: CGPoint, visible: CGRect, size: CGSize = FocusPlacement.size, snap: Bool = true) -> CGRect {
         let safe = visible.insetBy(dx: 12, dy: 12)
         let w = min(size.width, max(1, safe.width))
         let h = min(size.height, max(1, safe.height))
@@ -20,7 +20,7 @@ public enum FocusPlacement {
     }
 
     public static func destination(drop: CGPoint?, saved: CGRect?, parent: CGRect,
-                                   screens: [CGRect]) -> CGRect {
+                                   screens: [CGRect], size: CGSize = FocusPlacement.size) -> CGRect {
         let home = screens.max { a, b in
             func overlap(_ screen: CGRect) -> CGFloat {
                 let box = parent.intersection(screen)
@@ -29,14 +29,27 @@ public enum FocusPlacement {
             return overlap(a) < overlap(b)
         } ?? parent
         if let drop {
-            return frame(center: drop, visible: screens.first { $0.contains(drop) } ?? home)
+            return frame(center: drop, visible: screens.first { $0.contains(drop) } ?? home, size: size)
         }
         if let saved {
             let center = CGPoint(x: saved.midX, y: saved.midY)
             if let screen = screens.first(where: { $0.contains(center) }) {
-                return frame(center: center, visible: screen)
+                return frame(center: center, visible: screen, size: size)
             }
         }
-        return frame(center: CGPoint(x: parent.midX, y: parent.maxY - size.height / 2), visible: home)
+        return frame(center: CGPoint(x: parent.midX, y: parent.maxY - size.height / 2), visible: home, size: size)
+    }
+
+    /// Resizes the focus capsule smoothly while anchoring to the top edge when in the upper half of the screen,
+    /// or to the bottom edge when resting in the lower half, keeping it strictly inside the safe visible area.
+    public static func resized(from current: CGRect, height: CGFloat, visible: CGRect) -> CGRect {
+        let safe = visible.insetBy(dx: 12, dy: 12)
+        let w = min(size.width, max(1, safe.width))
+        let h = min(max(size.height, height.rounded()), max(1, safe.height))
+        let anchorTop = current.midY >= safe.midY
+        var y = anchorTop ? (current.maxY - h) : current.minY
+        y = min(max(y.rounded(), safe.minY), safe.maxY - h)
+        let x = min(max(current.minX.rounded(), safe.minX), safe.maxX - w)
+        return CGRect(x: x, y: y, width: w, height: h)
     }
 }

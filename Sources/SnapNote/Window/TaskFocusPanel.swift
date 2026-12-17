@@ -2,12 +2,14 @@ import AppKit
 import SwiftUI
 import SnapNoteCore
 
-/// Keep the main NSPanel and its editor mounted, including cursor, scroll position and undo history.
+/// Independent persistent desktop focus capsule (holds 1–3 parallel tasks) that coexists with the main Notes/Journal panel.
 @MainActor
 final class TaskFocusPanel: NSPanel, NSWindowDelegate {
     weak var owner: FloatingPanelController?
     private var settleTask: Task<Void, Never>?
     private var opening = true
+    var isQueueExpanded = false
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
@@ -16,9 +18,10 @@ final class TaskFocusPanel: NSPanel, NSWindowDelegate {
                    backing: .buffered, defer: false)
         self.owner = owner
         isReleasedWhenClosed = false
-        title = "SnapNote · 只看这件"
+        title = "SnapNote · 专注胶囊"
         isFloatingPanel = true
-        level = .floating
+        // Sit one notch above the main floating note panel so the capsule never disappears behind notes.
+        level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         hidesOnDeactivate = false
         animationBehavior = .none
@@ -27,10 +30,21 @@ final class TaskFocusPanel: NSPanel, NSWindowDelegate {
         hasShadow = true
         appearance = owner.settings.appearanceMode.panelAppearance
         delegate = self
-        let view = FocusBar(model: owner.uiState.journal, settings: owner.settings,
-                            expand: { [weak owner] in owner?.expandFocus() },
-                            openSource: { [weak owner] in owner?.uiState.revealSource($0) },
-                            moveEnded: { [weak self] in self?.scheduleSettlement() })
+
+        let view = FocusBar(
+            model: owner.uiState.journal,
+            settings: owner.settings,
+            openInJournal: { [weak owner] entry in owner?.revealFocusedInJournal(entry: entry) },
+            openNotes: { [weak owner] in owner?.openNotesBesideFocus() },
+            openSource: { [weak owner] entry in owner?.uiState.revealSource(entry) },
+            removeTask: { [weak owner] id in owner?.removeFocusedTask(id: id) },
+            clearAll: { [weak owner] in owner?.dismissFocus() },
+            heightChanged: { [weak self] height, expanded in
+                self?.isQueueExpanded = expanded
+                self?.updateHeight(height, animated: true)
+            },
+            moveEnded: { [weak self] in self?.scheduleSettlement() }
+        )
         let hosting = NSHostingView(rootView: view)
         hosting.sizingOptions = []
         hosting.wantsLayer = true
@@ -40,9 +54,12 @@ final class TaskFocusPanel: NSPanel, NSWindowDelegate {
                 name: NSApplication.didChangeScreenParametersNotification, object: nil)
     }
 
-    override func cancelOperation(_ sender: Any?) { owner?.expandFocus() }
+    override func cancelOperation(_ sender: Any?) {
+        // Resign focus gracefully without destroying the user's active focus queue.
+        resignKey()
+    }
 
-    func present(from source: NSRect) {
+    func present(from source: NSRect, hideParent: Bool) {
         guard let owner else { return }
         let target = frame
         let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -53,22 +70,63 @@ final class TaskFocusPanel: NSPanel, NSWindowDelegate {
         }
         alphaValue = 0
         orderFrontRegardless()
-        makeKey()
+        if hideParent { makeKey() }
+
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = reduce ? 0.09 : 0.24
+            ctx.duration = reduce ? 0.09 : 0.22
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.18, 0.86, 0.24, 1)
             if !reduce { animator().setFrame(target, display: true) }
             animator().alphaValue = 1
-            owner.panel.animator().alphaValue = 0
+            if hideParent { owner.panel.animator().alphaValue = 0 }
         } completionHandler: { [weak self, weak owner] in
             Task { @MainActor in
                 guard let self, let owner, owner.focusWindow === self else { return }
                 self.opening = false
-                owner.panel.orderOut(nil)
-                owner.panel.alphaValue = 1
+                if hideParent {
+                    owner.panel.orderOut(nil)
+                    owner.panel.alphaValue = 1
+                }
                 self.rememberFrame()
             }
         }
+    }
+
+    func updateHeight(_ targetHeight: CGFloat, animated: Bool) {
+        guard abs(frame.height - targetHeight) > 0.5 else { return }
+        guard let visible = (screen ?? NSScreen.main)?.visibleFrame else { return }
+        let nextRect = FocusPlacement.resized(from: frame, height: targetHeight, visible: visible)
+        if !animated || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            setFrame(nextRect, display: true)
+        } else {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.18
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                animator().setFrame(nextRect, display: true)
+            }
+        }
+        rememberAnchorFrame(from: nextRect)
+    }
+
+    func moveToDropPoint(_ point: NSPoint) {
+        let screens = NSScreen.screens.map(\.visibleFrame)
+        let currentSize = frame.size
+        let target = FocusPlacement.destination(
+            drop: point,
+            saved: nil,
+            parent: owner?.panel.frame ?? frame,
+            screens: screens,
+            size: currentSize
+        )
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            setFrame(target, display: true)
+        } else {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.18
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                animator().setFrame(target, display: true)
+            }
+        }
+        rememberAnchorFrame(from: target)
     }
 
     func windowDidMove(_ notification: Notification) {
@@ -80,7 +138,6 @@ final class TaskFocusPanel: NSPanel, NSWindowDelegate {
     private func scheduleSettlement() {
         settleTask?.cancel()
         settleTask = Task { [weak self] in
-            // AppKit can report the end of performDrag before the user releases the mouse.
             repeat { try? await Task.sleep(for: .milliseconds(95)) }
             while !Task.isCancelled && NSEvent.pressedMouseButtons & 1 != 0
             guard !Task.isCancelled, let self, self.owner?.focusWindow === self else { return }
@@ -90,7 +147,11 @@ final class TaskFocusPanel: NSPanel, NSWindowDelegate {
 
     private func snapToVisibleFrame() {
         guard let visible = (screen ?? NSScreen.main)?.visibleFrame else { return }
-        let rect = FocusPlacement.frame(center: CGPoint(x: frame.midX, y: frame.midY), visible: visible)
+        let rect = FocusPlacement.frame(
+            center: CGPoint(x: frame.midX, y: frame.midY),
+            visible: visible,
+            size: frame.size
+        )
         if rect != frame {
             if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 setFrame(rect, display: true)
@@ -102,11 +163,21 @@ final class TaskFocusPanel: NSPanel, NSWindowDelegate {
                 }
             }
         }
-        owner?.settings.focusFrame = SavedWindowFrame(rect: rect)
+        rememberAnchorFrame(from: rect)
     }
 
     func rememberFrame() {
-        if !opening { owner?.settings.focusFrame = SavedWindowFrame(rect: frame) }
+        if !opening { rememberAnchorFrame(from: frame) }
+    }
+
+    /// Always persist the collapsed 86pt anchor frame so next launch starts compact at the anchored edge.
+    private func rememberAnchorFrame(from rect: CGRect) {
+        guard let visible = (screen ?? NSScreen.main)?.visibleFrame else {
+            owner?.settings.focusFrame = SavedWindowFrame(rect: rect)
+            return
+        }
+        let collapsed = FocusPlacement.resized(from: rect, height: FocusPlacement.size.height, visible: visible)
+        owner?.settings.focusFrame = SavedWindowFrame(rect: collapsed)
     }
 
     func retire(animated: Bool) {
@@ -124,55 +195,77 @@ final class TaskFocusPanel: NSPanel, NSWindowDelegate {
 }
 
 extension FloatingPanelController {
-    func presentFocus(at point: NSPoint?) {
-        guard uiState.journal.focusedEntry != nil, focusWindow == nil else { return }
-        presentationRevision += 1
-        let target = FocusPlacement.destination(drop: point, saved: settings.focusFrame?.cgRect,
-                     parent: panel.frame, screens: NSScreen.screens.map(\.visibleFrame))
+    /// Shows or updates the persistent focus capsule. When `hideParent` is true (drag tear-off),
+    /// hides the main panel; when false (clicking row focus button), keeps Journal open for quick multi-pinning.
+    func presentFocus(at point: NSPoint?, hideParent: Bool = false) {
+        guard !uiState.journal.focusedItems.isEmpty else { return }
+        if let existing = focusWindow {
+            existing.orderFrontRegardless()
+            if let point {
+                existing.moveToDropPoint(point)
+                if hideParent { hide(restorePreviousApp: false) }
+            }
+            return
+        }
+
+        let target = FocusPlacement.destination(
+            drop: point,
+            saved: settings.focusFrame?.cgRect,
+            parent: panel.frame,
+            screens: NSScreen.screens.map(\.visibleFrame)
+        )
         let bar = TaskFocusPanel(rect: target, owner: self)
         focusWindow = bar
-        panel.makeFirstResponder(nil)
-        panel.ignoresMouseEvents = true
-        bar.present(from: panel.frame)
+        bar.present(from: panel.frame, hideParent: hideParent)
     }
 
+    /// Retires only the focus capsule without hiding or disturbing the main Notes/Journal panel.
     func dismissFocus() {
-        guard let bar = focusWindow else { return }
-        presentationRevision += 1
-        panel.orderOut(nil)
-        panel.ignoresMouseEvents = false
-        panel.alphaValue = 1
-        bar.retire(animated: false)
-        focusWindow = nil
         uiState.journal.endFocus()
-        noteStore.handlePanelWillHide()
+        retireFocusWindowIfNeeded(animated: true)
     }
 
-    func expandFocus() {
-        guard let bar = focusWindow else { return }
-        let journal = uiState.journal
-        let entry = journal.focusedEntry
-        let problem = journal.focusProblem
-        presentationRevision += 1
-        panel.ignoresMouseEvents = false
-        bar.retire(animated: true)
+    func removeFocusedTask(id: String) {
+        uiState.journal.removeFocusedTask(id: id)
+        if uiState.journal.focusedItems.isEmpty {
+            retireFocusWindowIfNeeded(animated: true)
+        }
+    }
+
+    func retireFocusWindowIfNeeded(animated: Bool) {
+        guard let bar = focusWindow, uiState.journal.focusedItems.isEmpty else { return }
+        bar.retire(animated: animated)
         focusWindow = nil
-        journal.endFocus()
-        if let entry, problem == nil {
-            uiState.revealTask(entry)
+    }
+
+    /// Opens the main panel directly to Notes while keeping the focus capsule pinned on screen.
+    func openNotesBesideFocus() {
+        uiState.isSwitcherOpen = false
+        uiState.isSettingsOpen = false
+        uiState.closeJournal()
+        if !panel.isVisible {
+            show()
         } else {
+            focusPanel()
+        }
+    }
+
+    /// Reveals a focused task inside the main panel's Journal WITHOUT closing the focus capsule.
+    func revealFocusedInJournal(entry: JournalEntry? = nil) {
+        let journal = uiState.journal
+        let target = entry ?? journal.focusedEntry
+        let problem = journal.focusProblem
+        if let target, problem == nil {
+            uiState.revealTask(target)
+        } else {
+            uiState.openJournal()
             journal.reload()
             if let problem { uiState.showToast(problem) }
         }
-        panel.alphaValue = 0
-        let frame = Self.resolveInitialRect(saved: settings.savedWindowFrame ?? SavedWindowFrame(rect: panel.frame))
-        panel.setFrame(frame, display: false)
-        panel.orderFrontRegardless()
-        panel.makeKey()
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.08 : 0.16
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            panel.animator().alphaValue = 1
+        if !panel.isVisible {
+            show()
+        } else {
+            focusPanel()
         }
     }
 
@@ -180,33 +273,75 @@ extension FloatingPanelController {
         let flags = event.modifierFlags.intersection([.command, .option, .shift, .control])
         let key = event.charactersIgnoringModifiers?.lowercased()
         let journal = uiState.journal
+
         if flags.isEmpty {
             switch event.keyCode {
-            case 53, 36, 76: expandFocus()
-            case 49: if !event.isARepeat { journal.toggleFocusedTask() }
-            default: return event
+            case 48: // Tab -> next parallel task
+                journal.cycleFocusedTask(delta: 1)
+            case 125: // Down arrow -> next parallel task
+                journal.cycleFocusedTask(delta: 1)
+            case 126: // Up arrow -> previous parallel task
+                journal.cycleFocusedTask(delta: -1)
+            case 36, 76: // Return -> view task in Journal (keep capsule)
+                revealFocusedInJournal()
+            case 49: // Space -> toggle active task done
+                if !event.isARepeat { journal.toggleFocusedTask() }
+            case 53: // Esc -> release capsule key focus (do not destroy queue)
+                focusWindow?.resignKey()
+            default:
+                return event
             }
             return nil
         }
-        if flags == [.command, .shift] && key == "m" {
-            expandFocus()
-            uiState.openJournal(review: true)
+
+        if flags == .shift && event.keyCode == 48 { // Shift+Tab -> previous task
+            journal.cycleFocusedTask(delta: -1)
             return nil
         }
+
+        if flags == [.command, .shift] {
+            switch key {
+            case "m":
+                uiState.openJournal(review: true)
+                if !panel.isVisible { show() } else { focusPanel() }
+                return nil
+            case "w":
+                dismissFocus()
+                return nil
+            default:
+                return event
+            }
+        }
+
         guard flags == .command else { return event }
         switch key {
-        case "w": dismissFocus()
+        case "w":
+            if let current = journal.activeFocusedItem {
+                removeFocusedTask(id: current.id)
+            } else {
+                dismissFocus()
+            }
         case "z":
-            let done = journal.focusingStep ? journal.focusedEntry?.stepDone == true : journal.focusedEntry?.kind == .done
-            if done && !event.isARepeat { journal.toggleFocusedTask() }
-        case "n": showAndCreateNewNote()
-        case ",": showSettings()
-        case "k": expandFocus(); journal.show(.search)
-        case "t": showJournal()
+            if let item = journal.activeFocusedItem, item.isCompleted, !event.isARepeat {
+                journal.toggleFocusedTask(id: item.id)
+            }
+        case "n":
+            showAndCreateNewNote()
+        case ",":
+            showSettings()
+        case "k":
+            uiState.searchNotes()
+            if !panel.isVisible { show() } else { focusPanel() }
+        case "t":
+            showJournal()
         case "[":
-            if let entry = journal.focusedEntry, entry.source != nil { uiState.revealSource(entry) }
-            else { expandFocus(); uiState.closeJournal() }
-        default: return event
+            if let entry = journal.focusedEntry, entry.source != nil {
+                uiState.revealSource(entry)
+            } else {
+                openNotesBesideFocus()
+            }
+        default:
+            return event
         }
         return nil
     }

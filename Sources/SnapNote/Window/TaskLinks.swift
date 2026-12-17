@@ -133,7 +133,6 @@ extension PanelUIState {
 
     func revealSource(_ entry: JournalEntry) {
         guard let owner, let source = entry.source else { return }
-        if owner.focusWindow != nil { owner.expandFocus() }
         let store = owner.noteStore
         guard let note = store.notes.first(where: { $0.filename == source.filename }),
               note.url.deletingLastPathComponent().standardizedFileURL.path == owner.settings.currentDirectoryKey else {
@@ -148,15 +147,29 @@ extension PanelUIState {
         revealSelection = source.range(in: note.content)
         revealRevision += 1
         closeJournal()
+        if !owner.panel.isVisible {
+            owner.show()
+        } else {
+            owner.focusPanel()
+        }
         if revealSelection == nil {
             showToast("已打开原便签，原句有改动或存在多处匹配")
         }
     }
 
     func focusTask(_ entry: JournalEntry, at point: NSPoint? = nil) {
-        guard isJournalOpen, !isSettingsOpen, !isSwitcherOpen, let owner,
-              owner.focusWindow == nil, journal.beginFocus(entry) else { return }
+        guard isJournalOpen, !isSettingsOpen, !isSwitcherOpen, let owner else { return }
+        guard journal.beginFocus(entry) else { return }
         dismissToast()
-        owner.presentFocus(at: point)
+        owner.presentFocus(at: point, hideParent: point != nil)
+    }
+
+    func toggleFocusTask(_ entry: JournalEntry) {
+        guard let owner else { return }
+        if journal.isFocused(entry) {
+            owner.removeFocusedTask(id: entry.id)
+        } else {
+            focusTask(entry, at: nil)
+        }
     }
 }

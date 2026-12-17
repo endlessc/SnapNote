@@ -10,6 +10,24 @@ public struct JournalGroup: Identifiable, Sendable {
     public let entries: [JournalEntry]
 }
 
+public struct FocusedTaskItem: Identifiable, Equatable, Sendable {
+    public var entry: JournalEntry
+    public var focusingStep: Bool
+    public var problem: String?
+
+    public var id: String { entry.id }
+
+    public var isCompleted: Bool {
+        focusingStep ? entry.stepDone : entry.kind == .done
+    }
+
+    public init(entry: JournalEntry, focusingStep: Bool, problem: String? = nil) {
+        self.entry = entry
+        self.focusingStep = focusingStep
+        self.problem = problem
+    }
+}
+
 private enum CaptureError: LocalizedError {
     case expired, busy
 
@@ -99,11 +117,24 @@ public final class JournalSession: ObservableObject {
     @Published public var query = ""
     @Published public private(set) var pickingDate = false
     @Published public private(set) var moving: JournalEntry?
+    public static let maxFocusedItems = 3
+
     @Published public private(set) var requestedEntryID: String?
-    @Published public private(set) var focusedEntry: JournalEntry?
-    @Published public private(set) var focusProblem: String?
-    @Published public private(set) var focusingStep = false
+    @Published public private(set) var focusedItems: [FocusedTaskItem] = []
+    @Published public private(set) var activeFocusIndex: Int = 0
     @Published public var smartInput = true
+
+    public var activeFocusedItem: FocusedTaskItem? {
+        guard focusedItems.indices.contains(activeFocusIndex) else { return focusedItems.first }
+        return focusedItems[activeFocusIndex]
+    }
+    public var focusedEntry: JournalEntry? { activeFocusedItem?.entry }
+    public var focusProblem: String? { activeFocusedItem?.problem }
+    public var focusingStep: Bool { activeFocusedItem?.focusingStep ?? false }
+    public var isFocusing: Bool { !focusedItems.isEmpty }
+    public func isFocused(_ entry: JournalEntry) -> Bool {
+        focusedItems.contains { $0.entry.id == entry.id }
+    }
     @Published public private(set) var messageDay: String?
     @Published public private(set) var stepPrompt: JournalEntry?
     @Published private var stepDrafts: [URL: StepDraft] = [:]
@@ -287,6 +318,7 @@ public final class JournalSession: ObservableObject {
                 let result = try await files.snapshot(day: day, page: page, today: today)
                 guard !Task.isCancelled, let self else { return }
                 self.snapshot = result
+                self.reconcileFocusedItems(with: result)
                 if let target = self.revealAfterLoading {
                     self.revealAfterLoading = nil
                     let items = self.entries
@@ -352,22 +384,99 @@ public final class JournalSession: ObservableObject {
         guard entry.kind == .task, !pickingDate, !isLoading, stepEditor == nil,
               snapshot.groups.contains(where: { $0.entries.contains(entry) }),
               canChange(entry) else { return false }
-        focusProblem = nil
-        focusingStep = entry.step != nil && !entry.stepDone
-        focusedEntry = entry
+
+        let shouldFocusStep = entry.step != nil && !entry.stepDone
+        if let idx = focusedItems.firstIndex(where: { $0.entry.id == entry.id }) {
+            focusedItems[idx] = FocusedTaskItem(entry: entry, focusingStep: shouldFocusStep, problem: nil)
+            activeFocusIndex = idx
+            return true
+        }
+
+        if focusedItems.count >= Self.maxFocusedItems {
+            // Auto-evict the oldest completed item in the queue before enforcing the cap
+            if let doneIdx = focusedItems.firstIndex(where: { $0.isCompleted }) {
+                focusedItems.remove(at: doneIdx)
+                if activeFocusIndex >= focusedItems.count {
+                    activeFocusIndex = max(0, focusedItems.count - 1)
+                }
+            } else {
+                announce("专注胶囊最多并行 \(Self.maxFocusedItems) 项任务，请先完成或移出 1 项")
+                return false
+            }
+        }
+
+        focusedItems.append(FocusedTaskItem(entry: entry, focusingStep: shouldFocusStep, problem: nil))
+        activeFocusIndex = focusedItems.count - 1
         return true
     }
 
-    public func endFocus() {
-        focusedEntry = nil
-        focusingStep = false
-        focusProblem = nil
+    public func selectFocusedTask(id: String) {
+        guard let idx = focusedItems.firstIndex(where: { $0.id == id }) else { return }
+        activeFocusIndex = idx
     }
 
-    public func toggleFocusedTask() {
-        guard let entry = focusedEntry, !isWriting, focusProblem == nil else { return }
-        if focusingStep { toggleStep(entry) }
-        else { setStatus(entry, entry.kind == .task ? .done : .task) }
+    public func cycleFocusedTask(delta: Int = 1) {
+        guard focusedItems.count > 1 else { return }
+        let count = focusedItems.count
+        activeFocusIndex = (activeFocusIndex + delta % count + count) % count
+    }
+
+    public func removeFocusedTask(id: String) {
+        guard let idx = focusedItems.firstIndex(where: { $0.id == id }) else { return }
+        focusedItems.remove(at: idx)
+        if focusedItems.isEmpty {
+            activeFocusIndex = 0
+        } else if activeFocusIndex >= focusedItems.count {
+            activeFocusIndex = focusedItems.count - 1
+        } else if idx < activeFocusIndex {
+            activeFocusIndex -= 1
+        }
+    }
+
+    public func removeActiveFocusedTask() {
+        guard let current = activeFocusedItem else { return }
+        removeFocusedTask(id: current.id)
+    }
+
+    public func endFocus() {
+        focusedItems = []
+        activeFocusIndex = 0
+    }
+
+    public func toggleFocusedTask(id: String? = nil) {
+        guard !isWriting else { return }
+        let target: FocusedTaskItem?
+        if let id {
+            target = focusedItems.first(where: { $0.id == id })
+        } else {
+            target = activeFocusedItem
+        }
+        guard let item = target, item.problem == nil else { return }
+        if item.focusingStep { toggleStep(item.entry) }
+        else { setStatus(item.entry, item.entry.kind == .task ? .done : .task) }
+    }
+
+    private func updateFocusedItem(matching oldEntry: JournalEntry, to newEntry: JournalEntry) {
+        guard let idx = focusedItems.firstIndex(where: { $0.entry == oldEntry || $0.entry.id == oldEntry.id }) else { return }
+        focusedItems[idx].entry = newEntry
+        focusedItems[idx].problem = nil
+    }
+
+    private func reconcileFocusedItems(with loaded: JournalSnapshot) {
+        guard !focusedItems.isEmpty else { return }
+        let byDay = Dictionary(uniqueKeysWithValues: loaded.groups.map { ($0.id, $0.entries) })
+        for idx in focusedItems.indices {
+            let item = focusedItems[idx]
+            guard let dayEntries = byDay[item.entry.day] else { continue }
+            if let exact = dayEntries.first(where: { $0.id == item.entry.id }) {
+                if exact != item.entry {
+                    focusedItems[idx].entry = exact
+                    if item.focusingStep && exact.step == nil {
+                        focusedItems[idx].focusingStep = false
+                    }
+                }
+            }
+        }
     }
 
     public func pickDate(for entry: JournalEntry? = nil) {
@@ -424,11 +533,12 @@ public final class JournalSession: ObservableObject {
         let key = smartPreview?.day ?? day
         let scheduled = key != day
         let editing = captured.editing
-        write(success: editing == nil ? nil : "修改已保存", action: { files in
+        write(success: editing == nil ? nil : "修改已保存", action: { files -> JournalEntry? in
             if let entry = editing {
-                try await files.change(entry, to: input.kind, text: input.text)
+                return try await files.change(entry, to: input.kind, text: input.text)
             } else {
-                try await files.append(input.text, kind: input.kind, to: key)
+                _ = try await files.append(input.text, kind: input.kind, to: key)
+                return nil
             }
         }, onCommit: { session in
             if let editing, session.stepPrompt == editing { session.stepPrompt = nil }
@@ -440,6 +550,10 @@ public final class JournalSession: ObservableObject {
                 if scheduled { session.announce("已记入 \(key)", openDay: key) }
                 else if editing == nil { session.scrollAfterLoading = url }
                 session.focusRevision += 1
+            }
+        }, after: { session, updated in
+            if let editing, let updated {
+                session.updateFocusedItem(matching: editing, to: updated)
             }
         })
     }
@@ -460,12 +574,13 @@ public final class JournalSession: ObservableObject {
     public func setStatus(_ entry: JournalEntry, _ kind: JournalKind) {
         guard canChange(entry) else { return }
         let label = kind == .done ? "已完成" : kind == .cancelled ? "已放弃，可在原日期恢复" : "已恢复为待办"
-        let fromFocus = focusedEntry == entry
-        write(success: fromFocus ? nil : label, action: { files in
+        let fromFocus = isFocused(entry)
+        write(success: fromFocus ? nil : label, focusedTargetID: fromFocus ? entry.id : nil, action: { files in
             try await files.change(entry, to: kind, text: entry.text)
         }, after: { session, updated in
             if session.stepPrompt == entry { session.stepPrompt = nil }
-            if session.focusedEntry == entry { session.focusedEntry = updated }
+            session.updateFocusedItem(matching: entry, to: updated)
+            if kind == .cancelled { session.removeFocusedTask(id: updated.id) }
             if session.revealAfterLoading == entry { session.revealAfterLoading = updated }
         })
     }
@@ -484,6 +599,7 @@ public final class JournalSession: ObservableObject {
             guard let root = session.root else { return }
             session.moves.append(receipt)
             if session.moves.count > 16 { session.moves.removeFirst() }
+            session.updateFocusedItem(matching: entry, to: receipt.destination)
             if shouldFollow && session.page == .day && session.day == entry.day {
                 session.showEntry(receipt.destination, in: root)
             }
@@ -502,6 +618,7 @@ public final class JournalSession: ObservableObject {
         }, after: { session, _ in
             _ = session.moves.popLast()
             session.stepPrompt = nil
+            session.updateFocusedItem(matching: receipt.destination, to: receipt.original)
             if let root = session.root, session.page == .day,
                [receipt.destination.day, receipt.original.day].contains(session.day) {
                 session.showEntry(receipt.original, in: root)
@@ -553,18 +670,19 @@ public final class JournalSession: ObservableObject {
     public func toggleStep(_ entry: JournalEntry) {
         guard entry.kind == .task, let step = entry.step, canChange(entry) else { return }
         let title = entry.stepDone ? "已恢复下一步" : "这一步已完成，原任务仍保留"
-        updateStep(entry, step, done: !entry.stepDone, notice: focusedEntry == nil ? title : nil)
+        updateStep(entry, step, done: !entry.stepDone, notice: isFocused(entry) ? nil : title)
     }
 
     private func updateStep(_ entry: JournalEntry, _ value: String?, done: Bool, notice: String?) {
         guard let directory = root else { return }
         let fromEditor = stepEditor == entry
-        write(success: nil, action: { files in
+        let focusedTarget = isFocused(entry) ? entry.id : nil
+        write(success: nil, focusedTargetID: focusedTarget, action: { files in
             try await files.updateStep(entry, text: value, done: done)
         }, onCommit: { session in
             if fromEditor { session.stepDrafts[directory] = nil }
         }, after: { session, updated in
-            if session.focusedEntry == entry { session.focusedEntry = updated }
+            session.updateFocusedItem(matching: entry, to: updated)
             if session.revealAfterLoading == entry { session.revealAfterLoading = updated }
             if session.stepPrompt == entry { session.stepPrompt = nil }
             if value == nil, let revised = session.moves.last?.acceptingSkip(of: entry, updated: updated) {
@@ -583,7 +701,8 @@ public final class JournalSession: ObservableObject {
         })
     }
 
-    private func write<Value>(success: String?, action: @escaping (JournalFiles) async throws -> Value,
+    private func write<Value>(success: String?, focusedTargetID: String? = nil,
+                              action: @escaping (JournalFiles) async throws -> Value,
                               onCommit: @escaping (JournalSession) -> Void = { _ in },
                               after: @escaping (JournalSession, Value) -> Void = { _, _ in }) {
         guard !isWriting, let files else { return }
@@ -607,7 +726,11 @@ public final class JournalSession: ObservableObject {
                     if error is JournalUndoConflict { _ = moves.popLast() }
                     isLoading = false
                     problem = error.localizedDescription
-                    if focusedEntry != nil { focusProblem = error.localizedDescription }
+                    if let focusedTargetID, let idx = focusedItems.firstIndex(where: { $0.id == focusedTargetID }) {
+                        focusedItems[idx].problem = error.localizedDescription
+                    } else if focusedItems.indices.contains(activeFocusIndex) {
+                        focusedItems[activeFocusIndex].problem = error.localizedDescription
+                    }
                 }
             }
             isWriting = false

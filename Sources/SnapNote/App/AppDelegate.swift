@@ -67,9 +67,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         statusBarController = StatusBarController(
             settings: settings,
+            journal: uiState.journal,
             onToggle: { [weak self] in self?.panelController.toggle() },
             onNewNote: { [weak self] in self?.panelController.showAndCreateNewNote() },
             onOpenJournal: { [weak self] in self?.panelController.showJournal() },
+            onRevealFocused: { [weak self] in self?.panelController.revealFocusedInJournal() },
+            onToggleFocusedDone: { [weak self] in self?.uiState.journal.toggleFocusedTask() },
+            onClearFocus: { [weak self] in self?.panelController.dismissFocus() },
             onOpenObsidian: { [weak self] in self?.noteStore.openStorageInObsidian() },
             onRevealFinder: { [weak self] in self?.noteStore.revealDirectoryInFinder() },
             onOpenSettings: { [weak self] in self?.panelController.showSettings() },

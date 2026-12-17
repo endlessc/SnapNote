@@ -10,11 +10,11 @@ final class JournalDrag: ObservableObject {
 
         var hint: String {
             switch self {
-            case .none: "拖到日期改期，拖出浮窗只看这件"
+            case .none: "拖到日期改期，拖出浮窗加入专注胶囊"
             case .sameDay: "留在原日期"
             case .past: "只能移至今天或以后的日期"
             case .move(let day): "松开移至 " + JournalDay.short(day)
-            case .focus: "松开，只看这件"
+            case .focus: "松开，加入专注胶囊"
             }
         }
     }
@@ -200,7 +200,7 @@ struct JournalDragHandle: NSViewRepresentable {
     func updateNSView(_ view: JournalDragHandleView, context: Context) {
         view.context = self
         view.identifier = NSUserInterfaceItemIdentifier("journal-grip:" + entry.id)
-        view.toolTip = "点按改期，拖到上方日期改期，拖出浮窗只看这件"
+        view.toolTip = "点按改期，拖到上方日期改期，拖出浮窗加入专注胶囊"
     }
 
     static func dismantleNSView(_ view: JournalDragHandleView, coordinator: ()) {

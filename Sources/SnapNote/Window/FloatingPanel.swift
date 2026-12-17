@@ -142,6 +142,7 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
     let uiState: PanelUIState
 
     private var localKeyMonitor: Any?
+    private var focusCancellable: Any?
     private var onHotkeyChanged: ((HotKeyCombo) -> Bool)?
     private var previousApp: NSRunningApplication?
     private var hasShownOnce: Bool = false
@@ -190,6 +191,14 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         hostingView.layer?.masksToBounds = true
         panel.contentView = hostingView
 
+        focusCancellable = uiState.journal.$focusedItems
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] items in
+                if items.isEmpty {
+                    self?.retireFocusWindowIfNeeded(animated: true)
+                }
+            }
+
         installLocalShortcutMonitor()
     }
 
@@ -204,7 +213,6 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
     }
 
     func toggle() {
-        if focusWindow != nil { expandFocus(); return }
         if panel.isVisible && panel.isKeyWindow {
             hide(restorePreviousApp: true)
         } else if panel.isVisible && !panel.isKeyWindow {
@@ -214,12 +222,18 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
                 hide(restorePreviousApp: true)
             }
         } else {
+            // When focus capsule is active, global hotkey jumps straight into Notes for instant capture
+            // without disturbing the persistent focus queue.
+            if focusWindow != nil {
+                uiState.isSwitcherOpen = false
+                uiState.isSettingsOpen = false
+                uiState.closeJournal()
+            }
             show()
         }
     }
 
     func show() {
-        if focusWindow != nil { expandFocus(); return }
         presentationRevision += 1
         // Remember previously frontmost app so explicit dismissal returns focus smoothly
         if let front = NSWorkspace.shared.frontmostApplication,
@@ -262,7 +276,6 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
     }
 
     func hide(restorePreviousApp: Bool = true) {
-        if focusWindow != nil { dismissFocus(); return }
         guard panel.isVisible else { return }
         presentationRevision += 1
         let revision = presentationRevision
@@ -293,7 +306,6 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
 
     func showAndCreateNewNote() {
         uiState.cancelSelectionDate()
-        if focusWindow != nil { expandFocus() }
         uiState.closeJournal()
         noteStore.createNewNote(selectImmediately: true)
         if !panel.isVisible {
@@ -306,14 +318,12 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
     }
 
     func showJournal() {
-        if focusWindow != nil { expandFocus() }
         uiState.openJournal()
         if !panel.isVisible { show() } else { focusPanel() }
     }
 
     func showSettings() {
         uiState.cancelSelectionDate()
-        if focusWindow != nil { expandFocus() }
         uiState.isSwitcherOpen = false
         uiState.isSettingsOpen = true
         if !panel.isVisible {
@@ -337,7 +347,6 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
     private func handleEscape() {
         if let cancel = uiState.cancelJournalDrag { cancel(); return }
         if uiState.schedulingSource != nil { uiState.cancelSelectionDate(); return }
-        if focusWindow != nil { expandFocus(); return }
         if ImagePreviewController.shared.isVisible {
             ImagePreviewController.shared.close()
             return
@@ -373,13 +382,13 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
     // MARK: - NSWindowDelegate
 
     func windowDidResignKey(_ notification: Notification) {
-        guard panel.isVisible, focusWindow == nil else { return }
+        guard panel.isVisible else { return }
         uiState.cancelJournalDrag?()
         if uiState.isWindowPinned || uiState.isShowingModalChild || ImagePreviewController.shared.isVisible {
             _ = noteStore.flushPendingSave()
             return
         }
-        // Respect whichever app the user just clicked instead of yanking focus back to previousApp
+        // Respect whichever app (or focus capsule) the user clicked instead of yanking focus back
         hide(restorePreviousApp: false)
     }
 

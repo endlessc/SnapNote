@@ -162,17 +162,18 @@ private struct JournalRow: View {
                 HStack(alignment: .top, spacing: compact ? 6 : 9) {
                     entryTitle
                     if entry.kind == .task && model.page == .day {
-                        Button { uiState.focusTask(entry) } label: {
-                            Image(systemName: "arrow.down.right.and.arrow.up.left")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(hovered ? theme.accent : theme.secondary)
+                        let focused = model.isFocused(entry)
+                        Button { uiState.toggleFocusTask(entry) } label: {
+                            Image(systemName: focused ? "waveform" : "arrow.down.right.and.arrow.up.left")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(focused ? theme.onAccent : (hovered ? theme.accent : theme.secondary))
                                 .frame(width: 24, height: 24)
-                                .background(hovered ? theme.selection : theme.hoverFill, in: Circle())
+                                .background(focused ? theme.accent : (hovered ? theme.selection : theme.hoverFill), in: Circle())
                         }
-                        .buttonStyle(SubtleChromeButtonStyle(shape: .circle))
+                        .buttonStyle(SubtleChromeButtonStyle(active: focused, shape: .circle))
                         .disabled(model.isLoading)
-                        .accessibilityLabel("只看这件")
-                        .help("只看这件 · 缩为桌面悬浮条")
+                        .accessibilityLabel(focused ? "移出专注胶囊" : "加入专注胶囊")
+                        .help(focused ? "正在专注胶囊中 · 点击移出" : "加入专注胶囊（最多并行 \(JournalSession.maxFocusedItems) 项）")
                     }
                     if entry.kind == .task || (model.page == .day && entry.kind != .migrated) { actions }
                 }
@@ -263,8 +264,16 @@ private struct JournalRow: View {
     private var actions: some View {
         Menu {
             if entry.kind == .task {
-                Button(entry.step != nil && !entry.stepDone ? "专注下一步" : "只看这件",
-                       systemImage: "rectangle.compress.vertical") { uiState.focusTask(entry) }
+                let focused = model.isFocused(entry)
+                if focused {
+                    Button("移出专注胶囊", systemImage: "minus.circle") {
+                        uiState.toggleFocusTask(entry)
+                    }
+                } else {
+                    let countHint = model.focusedItems.isEmpty ? "" : " (\(model.focusedItems.count)/\(JournalSession.maxFocusedItems))"
+                    Button((entry.step != nil && !entry.stepDone ? "专注下一步" : "加入专注胶囊") + countHint,
+                           systemImage: "rectangle.compress.vertical") { uiState.focusTask(entry) }
+                }
                 Button(entry.step == nil ? "拆出下一步…" : "编辑下一步…",
                        systemImage: "arrow.triangle.branch") { model.startStep(entry) }
                 Button("改期…", systemImage: "calendar") { model.pickDate(for: entry) }
